@@ -1,0 +1,365 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Imposter — Discord Activity (Client-only)</title>
+  <style>
+    :root{--bg:#0f1724;--card:#0b1220;--accent:#7c5cff;--muted:#9aa4b2;--glass: rgba(255,255,255,0.03)}
+    html,body{height:100%;margin:0;font-family:Inter,ui-sans-serif,system-ui,Segoe UI,Roboto,"Helvetica Neue",Arial}
+    body{background:linear-gradient(180deg,#071126 0%,#071a1f 100%);color:#e6eef8;display:flex;align-items:center;justify-content:center;padding:20px}
+    .app{width:100%;max-width:980px;background:linear-gradient(180deg,rgba(255,255,255,0.02),transparent);border-radius:12px;padding:18px;box-shadow:0 8px 30px rgba(2,6,23,0.6)}
+    header{display:flex;gap:12px;align-items:center}
+    h1{margin:0;font-size:20px}
+    .row{display:flex;gap:12px;margin-top:12px}
+    .col{flex:1}
+    .card{background:var(--card);padding:12px;border-radius:10px}
+    button{background:var(--accent);border:none;color:white;padding:8px 12px;border-radius:8px;cursor:pointer}
+    button.ghost{background:transparent;border:1px solid rgba(255,255,255,0.06)}
+    ul{list-style:none;padding:0;margin:0}
+    li{padding:6px 8px;border-radius:6px;margin-bottom:6px;background:var(--glass);display:flex;justify-content:space-between;align-items:center}
+    .muted{color:var(--muted);font-size:13px}
+    .big{font-size:28px}
+    .center{text-align:center}
+    .hidden{display:none}
+    .vote-btn{background:transparent;border:1px solid rgba(255,255,255,0.06);padding:6px 10px;border-radius:8px;color:#e6eef8;cursor:pointer}
+    footer{margin-top:12px;color:var(--muted);font-size:13px}
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <div style="flex:1">
+        <h1>Imposter — Activity (Client-only)</h1>
+        <div class="muted">No saves. No backend. Host on GitHub Pages.</div>
+      </div>
+      <div id="meinfo" class="muted">Not initialized</div>
+    </header>
+
+    <div class="row" style="margin-top:14px">
+      <div class="col card" style="min-width:260px;max-width:360px">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <strong>Lobby</strong>
+          <div class="muted" id="roomstate">Waiting</div>
+        </div>
+        <hr style="opacity:0.06;margin:8px 0"/>
+        <div id="playersWrap">
+          <ul id="playersList"></ul>
+        </div>
+        <div style="display:flex;gap:8px;margin-top:10px">
+          <button id="joinBtn">Join</button>
+          <button id="leaveBtn" class="ghost">Leave</button>
+          <button id="startBtn" class="ghost">Start</button>
+        </div>
+        <div style="margin-top:10px" class="muted">Host gets the Start button. Minimum 3 players.</div>
+      </div>
+
+      <div class="col card" style="min-height:260px">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <strong>Round</strong>
+          <div class="muted" id="roundInfo">No round</div>
+        </div>
+
+        <div id="mainArea" style="margin-top:12px">
+          <div id="revealArea" class="center hidden">
+            <div class="muted">Press below to reveal your role privately</div>
+            <button id="revealBtn" style="margin-top:8px">Reveal Role / Word</button>
+            <div id="privateMsg" class="muted" style="margin-top:8px"></div>
+          </div>
+
+          <div id="votingArea" class="hidden">
+            <div class="muted">Voting — click a player to vote</div>
+            <div id="voteButtons" style="margin-top:8px"></div>
+            <div id="voteStatus" class="muted" style="margin-top:8px"></div>
+          </div>
+
+          <div id="resultArea" class="hidden center">
+            <div id="resultTxt" class="big"></div>
+            <div id="resultDetails" class="muted" style="margin-top:8px"></div>
+          </div>
+
+          <div id="log" style="margin-top:10px;max-height:120px;overflow:auto;font-size:13px;color:var(--muted)"></div>
+        </div>
+      </div>
+    </div>
+
+    <footer>
+      Hosted on GitHub Pages. To use as an Activity: register Embedded App in Discord Dev Portal and set this URL as the app origin.
+    </footer>
+  </div>
+
+<script>
+// -------------------------------
+// CONFIG - replace with your Discord App ID and origin when registering
+// -------------------------------
+const APP_ID = 'REPLACE_WITH_YOUR_APP_ID';
+const GAME_ORIGIN = location.origin; // make sure this is added to Discord app's allowed origins
+
+// -------------------------------
+// Basic in-memory game state (client-only)
+// Players are objects: {id, name, isHost}
+// -------------------------------
+const state = {
+  me: null,
+  players: [],
+  hostId: null,
+  round: 0,
+  imposters: [],
+  word: '',
+  phase: 'lobby', // lobby, reveal, voting, results
+  votes: {}, // voterId -> targetId
+};
+
+// SAFE_WORDS fallback (front-end version of your Python list)
+const SAFE_WORDS = ["car","pillow","box","mirror","keyboard","spoon","socks","bottle","chair","towel","book","phone","shoe","cup","table","pen","hat","bed","door","glass","bag","clock","lamp","fork","plate","wallet","ruler","candle"]
+
+// -------------------------------
+// Discord Embedded SDK shim
+// NOTE: Real SDK may differ. This template uses a generic 'Discord' global if available.
+// For local testing you can add ?simulate=1&name=YourName to the URL.
+// -------------------------------
+let DiscordSDK = window.Discord || null;
+let simulate = (new URLSearchParams(location.search)).get('simulate') === '1';
+let simName = (new URLSearchParams(location.search)).get('name') || 'Player' + Math.floor(Math.random()*9000);
+
+async function initIdentity(){
+  if(simulate){
+    state.me = {id: 'sim_' + Math.random().toString(36).slice(2,9), name: simName};
+    updateUI();
+    log('Running in simulate mode. Add ?simulate=1&name=YourName');
+    return;
+  }
+
+  if(DiscordSDK && DiscordSDK.CurrentUser){
+    // Example: some SDKs expose a CurrentUser or getCurrentUser()
+    try{
+      const u = await DiscordSDK.getCurrentUser();
+      state.me = {id: String(u.id), name: u.username};
+      updateUI();
+      log('Connected via Discord SDK as ' + state.me.name);
+      // Join a session channel so other clients can know you joined
+      sendEvent('JOIN', {id: state.me.id, name: state.me.name});
+    }catch(e){
+      log('Discord SDK init failed: ' + e);
+    }
+  }else{
+    // Fallback to prompt for name
+    const name = prompt('Enter display name (simulate)', simName);
+    state.me = {id: 'local_' + Math.random().toString(36).slice(2,9), name: name || simName};
+    updateUI();
+    log('No SDK detected — running fallback local mode.');
+  }
+}
+
+// -------------------------------
+// Event bus using the SDK if available. Activities typically let you send/receive session events.
+// This template uses window.postMessage to talk to Discord host OR a no-op fallback.
+// Replace sendEvent/onEvent with the real SDK methods when integrating.
+// -------------------------------
+function sendEvent(type, payload){
+  // If Discord SDK exposes a send method, use it. Otherwise postMessage for embedded environment.
+  const msg = {type, payload, ts: Date.now()};
+  try{
+    if(DiscordSDK && DiscordSDK.send){
+      DiscordSDK.send(msg);
+    }else if(window.parent){
+      window.parent.postMessage({source:'imposter_activity', msg}, '*');
+    }
+  }catch(e){ /* ignore */ }
+  // also handle locally for simulate mode
+  if(simulate) handleEvent({data:{msg}});
+}
+
+function onEvent(cb){
+  window.addEventListener('message', (ev)=>{
+    if(ev.data && ev.data.source === 'imposter_activity' && ev.data.msg){
+      cb(ev.data.msg);
+    }
+  });
+
+  // SDK-based hookup (pseudo)
+  if(DiscordSDK && DiscordSDK.onMessage){
+    DiscordSDK.onMessage((m)=>cb(m));
+  }
+}
+
+// -------------------------------
+// Helpers
+// -------------------------------
+function log(t){
+  const el = document.getElementById('log');
+  el.innerText = (new Date()).toLocaleTimeString() + ' — ' + t + '\n' + el.innerText;
+}
+
+function updateUI(){
+  document.getElementById('meinfo').innerText = state.me ? state.me.name : 'Not init';
+  document.getElementById('playersList').innerHTML = '';
+  state.players.forEach(p =>{
+    const li = document.createElement('li');
+    li.innerHTML = `<span>${p.name}${p.id===state.hostId? ' (host)':''}</span>`;
+    if(state.phase === 'voting'){
+      const btn = document.createElement('button');
+      btn.className = 'vote-btn';
+      btn.innerText = 'Vote';
+      btn.onclick = ()=>castVote(p.id);
+      li.appendChild(btn);
+    }
+    document.getElementById('playersList').appendChild(li);
+  });
+
+  document.getElementById('roomstate').innerText = state.phase;
+  document.getElementById('roundInfo').innerText = state.round ? `Round ${state.round}` : 'No round';
+
+  // reveal area
+  document.getElementById('revealArea').classList.toggle('hidden', state.phase!=='reveal');
+  document.getElementById('votingArea').classList.toggle('hidden', state.phase!=='voting');
+  document.getElementById('resultArea').classList.toggle('hidden', state.phase!=='results');
+
+  // vote buttons container
+  const vb = document.getElementById('voteButtons'); vb.innerHTML = '';
+  if(state.phase === 'voting'){
+    state.players.forEach(p=>{
+      const b = document.createElement('button'); b.className='vote-btn'; b.innerText = p.name; b.onclick = ()=>castVote(p.id);
+      vb.appendChild(b);
+    });
+  }
+}
+
+// -------------------------------
+// Actions: join/leave/start/reveal/vote
+// -------------------------------
+function joinLobby(){
+  if(!state.me) return alert('Not initialized');
+  if(state.players.find(p=>p.id===state.me.id)) return;
+  const p = {id: state.me.id, name: state.me.name};
+  state.players.push(p);
+  if(!state.hostId) state.hostId = p.id; // first joiner becomes host
+  sendEvent('PLAYER_JOIN', p);
+  updateUI();
+  log(state.me.name + ' joined');
+}
+
+function leaveLobby(){
+  state.players = state.players.filter(p=>p.id!==state.me.id);
+  if(state.hostId === state.me.id){
+    state.hostId = state.players.length ? state.players[0].id : null;
+  }
+  sendEvent('PLAYER_LEAVE', {id: state.me.id});
+  updateUI();
+  log(state.me.name + ' left');
+}
+
+function startGame(){
+  if(state.me.id !== state.hostId) return alert('Only host can start');
+  if(state.players.length < 3) return alert('Need at least 3');
+  state.round = 1; state.phase = 'reveal';
+  // choose one imposter randomly
+  const imp = state.players[Math.floor(Math.random()*state.players.length)];
+  state.imposters = [imp.id];
+  state.word = SAFE_WORDS[Math.floor(Math.random()*SAFE_WORDS.length)];
+  state.votes = {};
+  sendEvent('GAME_START', {round: state.round, imposters: state.imposters, word_hint: '***hidden***'});
+  updateUI();
+  log('Game started. Imposter chosen and word set.');
+}
+
+function revealRoleLocal(){
+  // Show private message locally. In real Activity you should use SDK ephemeral or DM technique.
+  const isImposter = state.imposters.includes(state.me.id);
+  const msg = isImposter ? '🔴 You are the IMPOSTER — do NOT reveal the word.' : `🟢 Word: ${state.word}`;
+  document.getElementById('privateMsg').innerText = msg;
+  log('Revealed to ' + state.me.name + ' — ' + (isImposter? 'imposter' : 'crewmate'));
+}
+
+function castVote(targetId){
+  if(state.phase !== 'voting') return;
+  state.votes[state.me.id] = targetId;
+  sendEvent('CAST_VOTE', {voter: state.me.id, target: targetId});
+  document.getElementById('voteStatus').innerText = 'You voted for ' + (state.players.find(p=>p.id===targetId)?.name || targetId);
+}
+
+function tallyVotesAndEnd(){
+  // Only host tallies locally (in real app you'd get votes from everyone via events)
+  if(state.me.id !== state.hostId) return;
+  // collect votes (this simple client-only version relies on all clients sending CAST_VOTE events which we store over message bus)
+  const counts = {};
+  for(const v in state.votes){ const t = state.votes[v]; counts[t] = (counts[t]||0)+1 }
+  let max=0; let picked=null
+  for(const k in counts){ if(counts[k]>max){ max=counts[k]; picked=k }}
+  state.phase = 'results';
+  updateUI();
+  document.getElementById('resultTxt').innerText = picked ? `Voted out: ${state.players.find(p=>p.id===picked)?.name || picked}` : 'No votes';
+  document.getElementById('resultDetails').innerText = `Secret word: ${state.word} — Imposter: ${state.players.find(p=>p.id===state.imposters[0])?.name || state.imposters[0]}`;
+  sendEvent('ROUND_END', {picked, word: state.word, imposters: state.imposters});
+  log('Round ended.');
+}
+
+// -------------------------------
+// Event handling: apply events received from other clients
+// -------------------------------
+onEvent((e)=>{
+  if(!e || !e.type) return;
+  const t = e.type, p = e.payload;
+  switch(t){
+    case 'PLAYER_JOIN':
+      if(!state.players.find(x=>x.id===p.id)) state.players.push({id:p.id,name:p.name});
+      if(!state.hostId) state.hostId = state.players[0].id;
+      updateUI(); log(p.name+' joined (remote)'); break;
+    case 'PLAYER_LEAVE':
+      state.players = state.players.filter(x=>x.id!==p.id); if(state.hostId===p.id) state.hostId = state.players.length?state.players[0].id:null; updateUI(); log(p.id+' left (remote)'); break;
+    case 'GAME_START':
+      state.round = p.round; state.imposters = p.imposters; state.word = SAFE_WORDS[Math.floor(Math.random()*SAFE_WORDS.length)]; state.phase='reveal'; updateUI(); log('Game started (remote)'); break;
+    case 'CAST_VOTE':
+      state.votes[p.voter] = p.target; updateUI(); log('Vote received from '+p.voter); break;
+    case 'ROUND_END':
+      state.phase='results'; updateUI(); log('Round end (remote)'); break;
+    // shim for postMessage wrapping
+    default:
+      // handle postMessage wrapper
+      if(e.msgType && e.msg){ /* ignore */ }
+  }
+});
+
+// -------------------------------
+// Wire up buttons
+// -------------------------------
+document.getElementById('joinBtn').onclick = joinLobby;
+document.getElementById('leaveBtn').onclick = leaveLobby;
+document.getElementById('startBtn').onclick = ()=>{ startGame(); setTimeout(()=>{ state.phase='voting'; updateUI(); }, 60000); /* demo: reveal phase 60s then voting */ };
+document.getElementById('revealBtn').onclick = revealRoleLocal;
+
+// For testing: end round button (host only) via double-click on header
+let header = document.querySelector('header'); header.ondblclick = ()=>{ tallyVotesAndEnd() };
+
+// -------------------------------
+// Init
+// -------------------------------
+initIdentity().then(()=>{
+  // basic postMessage listener to detect other clients in same origin (local dev)
+  window.addEventListener('message', (ev)=>{ if(ev.data && ev.data.source==='imposter_activity' && ev.data.msg){ handleEvent(ev.data.msg) } });
+});
+
+function handleEvent(wrapped){
+  // Accept either {type,payload} or {msg:{type,payload}}
+  const e = wrapped.msg || wrapped;
+  // if event came from this client, ignore
+  if(e.payload && e.payload.id && e.payload.id === state.me?.id) return;
+  // route to event handler used above
+  if(e.type) {
+    // map to our onEvent handler expectation
+    const ev = {type: e.type, payload: e.payload};
+    // simple dispatch
+    switch(ev.type){
+      case 'PLAYER_JOIN': if(!state.players.find(x=>x.id===ev.payload.id)) state.players.push({id:ev.payload.id,name:ev.payload.name}); break;
+      case 'PLAYER_LEAVE': state.players = state.players.filter(x=>x.id!==ev.payload.id); break;
+      case 'GAME_START': state.phase='reveal'; state.imposters = ev.payload.imposters; break;
+      case 'CAST_VOTE': state.votes[ev.payload.voter]=ev.payload.target; break;
+      case 'ROUND_END': state.phase='results'; break;
+    }
+    updateUI();
+    log('event: '+ev.type+' from remote');
+  }
+}
+</script>
+</body>
+</html>
